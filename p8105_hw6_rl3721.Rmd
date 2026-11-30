@@ -125,4 +125,118 @@ odds of case resolution for male and female victims.
 
 ## Problem 2
 
+### Bootstrap estimates
+
+```{r p2-weather, message=FALSE}
+library(tidyverse)
+library(p8105.datasets)
+
+data("weather_df")
+
+central_park <- weather_df |>
+  filter(id == "USW00094728") |>
+  select(tmax, tmin, prcp) |>
+  drop_na()
+```
+
+I modeled daily maximum temperature as a function of minimum temperature
+and precipitation. For each of 5,000 bootstrap samples, I sampled
+`r nrow(central_park)` days with replacement and fitted the same regression
+model. I recorded the model's $R^2$ and the ratio of the minimum-temperature
+coefficient to the precipitation coefficient.
+
+```{r p2-bootstrap}
+bootstrap_weather <- function(df) {
+  sample_df <- slice_sample(df, n = nrow(df), replace = TRUE)
+  fit <- lm(tmax ~ tmin + prcp, data = sample_df)
+  slopes <- coef(fit)
+
+  tibble(
+    r_squared = summary(fit)$r.squared,
+    coef_ratio = unname(slopes["tmin"] / slopes["prcp"])
+  )
+}
+
+set.seed(3721)
+
+boot_results <- map(
+  seq_len(5000),
+  \(i) bootstrap_weather(central_park)
+) |>
+  list_rbind()
+```
+
+### Bootstrap distributions
+
+```{r p2-r-squared-plot, fig.width=7, fig.height=4}
+ggplot(boot_results, aes(x = r_squared)) +
+  geom_histogram(bins = 40, fill = "steelblue4", color = "white") +
+  labs(
+    title = "Bootstrap distribution of R²",
+    x = "R²",
+    y = "Number of bootstrap samples"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+```{r p2-ratio-plot, fig.width=7, fig.height=4}
+ggplot(boot_results, aes(x = coef_ratio)) +
+  stat_ecdf(geom = "step", color = "steelblue4", linewidth = 0.8) +
+  scale_x_continuous(transform = scales::transform_pseudo_log()) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(
+    title = "Bootstrap distribution of the coefficient ratio",
+    x = "Coefficient of tmin / coefficient of prcp (pseudo-log scale)",
+    y = "Percentage of estimates at or below x"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### Percentile confidence intervals
+
+```{r p2-intervals}
+boot_summary <- boot_results |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  group_by(statistic) |>
+  summarize(
+    median = median(estimate),
+    lower = quantile(estimate, 0.025),
+    upper = quantile(estimate, 0.975),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  boot_summary |>
+    mutate(statistic = recode(
+      statistic,
+      r_squared = "R-squared",
+      coef_ratio = "Coefficient ratio (tmin / prcp)"
+    )),
+  digits = 3,
+  col.names = c("Statistic", "Bootstrap median", "95% CI lower", "95% CI upper")
+)
+```
+
+```{r p2-inline-results, include=FALSE}
+r2 <- filter(boot_summary, statistic == "r_squared")
+ratio <- filter(boot_summary, statistic == "coef_ratio")
+pct_negative <- mean(boot_results$coef_ratio < 0) * 100
+```
+
+The bootstrap estimates of $R^2$ were tightly concentrated around a median
+of `r round(r2$median, 3)`, with the middle 95% falling between
+`r round(r2$lower, 3)` and `r round(r2$upper, 3)`.
+
+The bootstrap distribution of the coefficient ratio was much more spread
+out, with large values on both sides of zero. The median was
+`r round(ratio$median, 2)`, and `r round(pct_negative, 1)`% of the
+estimates were negative. The 95% percentile interval ranged from
+`r round(ratio$lower, 2)` to `r round(ratio$upper, 2)`. The ratio can
+become very large in magnitude when the estimated precipitation
+coefficient is close to zero.
+
 ## Problem 3
