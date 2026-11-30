@@ -6,6 +6,123 @@ output: github_document
 
 ## Problem 1
 
+### Data preparation
+
+```{r p1-data, message=FALSE}
+library(tidyverse)
+
+homicide_df <- read_csv(
+  "data/homicide-data.csv",
+  na = c("", "NA", "Unknown"),
+  col_types = cols(victim_age = col_double())
+) |>
+  mutate(
+    city_state = str_c(city, state, sep = ", "),
+    solved = as.integer(disposition == "Closed by arrest")
+  ) |>
+  filter(
+    !city_state %in% c("Dallas, TX", "Phoenix, AZ", "Kansas City, MO", "Tulsa, AL"),
+    victim_race %in% c("White", "Black"),
+    victim_sex %in% c("Female", "Male")
+  ) |>
+  drop_na(victim_age, solved) |>
+  mutate(
+    victim_sex = factor(victim_sex, levels = c("Female", "Male")),
+    victim_race = factor(victim_race, levels = c("White", "Black"))
+  )
+```
+
+I classified a homicide as solved if the case was closed by arrest. I
+restricted the analysis to Black and White victims with recorded age, sex,
+and case status. Female victims were the reference group for the sex
+comparison.
+
+### Baltimore, MD
+
+```{r p1-baltimore}
+baltimore_fit <- glm(
+  solved ~ victim_age + victim_sex + victim_race,
+  data = filter(homicide_df, city_state == "Baltimore, MD"),
+  family = binomial()
+)
+
+baltimore_or <- broom::tidy(
+  baltimore_fit,
+  conf.int = TRUE,
+  exponentiate = TRUE
+) |>
+  filter(term == "victim_sexMale") |>
+  select(estimate, conf.low, conf.high)
+
+knitr::kable(
+  baltimore_or,
+  digits = 2,
+  col.names = c("Adjusted odds ratio", "95% CI lower", "95% CI upper")
+)
+```
+
+In Baltimore, after adjusting for victim age and race, the odds of solving
+a homicide with a male victim were `r round(baltimore_or$estimate, 2)` times
+the odds for a female victim (95% CI:
+`r round(baltimore_or$conf.low, 2)` to `r round(baltimore_or$conf.high, 2)`).
+
+### City-specific estimates
+
+```{r p1-city-models}
+city_or <- homicide_df |>
+  nest(.by = city_state) |>
+  mutate(
+    model = map(
+      data,
+      \(df) glm(
+        solved ~ victim_age + victim_sex + victim_race,
+        data = df,
+        family = binomial()
+      )
+    ),
+    results = map(
+      model,
+      \(fit) broom::tidy(fit, conf.int = TRUE, exponentiate = TRUE)
+    )
+  ) |>
+  select(city_state, results) |>
+  unnest(results) |>
+  filter(term == "victim_sexMale") |>
+  select(city_state, estimate, conf.low, conf.high) |>
+  arrange(estimate)
+```
+
+```{r p1-city-plot, fig.width=8, fig.height=11}
+city_or |>
+  mutate(city_state = fct_reorder(city_state, estimate)) |>
+  ggplot(aes(x = estimate, y = city_state)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "gray50") +
+  geom_segment(
+    aes(x = conf.low, xend = conf.high, yend = city_state),
+    color = "gray50"
+  ) +
+  geom_point(size = 2, color = "steelblue4") +
+  scale_x_log10() +
+  labs(
+    title = "Adjusted odds ratios for solving homicides by city",
+    subtitle = "Male versus female victims, adjusted for age and race",
+    x = "Adjusted odds ratio (log scale)",
+    y = NULL,
+    caption = "Points show adjusted odds ratios. Lines show 95% confidence intervals."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+In `r sum(city_or$estimate < 1)` of the `r nrow(city_or)` cities, homicides
+with male victims had lower estimated odds of being solved than those with
+female victims, after adjusting for age and race. The estimated odds ratio
+was lowest in `r first(city_or$city_state)` and highest in
+`r last(city_or$city_state)`. In
+`r sum(city_or$conf.low <= 1 & city_or$conf.high >= 1)` cities, the 95%
+confidence interval included 1, so the estimates were compatible with equal
+odds of case resolution for male and female victims.
+
 ## Problem 2
 
 ## Problem 3
