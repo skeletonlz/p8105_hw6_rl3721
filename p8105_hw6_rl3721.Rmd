@@ -240,3 +240,133 @@ become very large in magnitude when the estimated precipitation
 coefficient is close to zero.
 
 ## Problem 3
+
+### Data preparation
+
+```{r p3-data, message=FALSE}
+library(tidyverse)
+library(modelr)
+
+birth_raw <- read_csv("data/birthweight.csv", show_col_types = FALSE)
+
+birth_df <- birth_raw |>
+  mutate(
+    babysex = factor(babysex, levels = c(1, 2), labels = c("Male", "Female")),
+    frace = factor(
+      frace,
+      levels = c(1, 2, 3, 4, 8, 9),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other", "Unknown")
+    ),
+    mrace = factor(
+      mrace,
+      levels = c(1, 2, 3, 4, 8),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other")
+    ),
+    malform = factor(malform, levels = c(0, 1), labels = c("Absent", "Present"))
+  )
+
+missing_values <- sum(is.na(birth_df))
+
+model_df <- birth_df |>
+  select(bwt, bhead, blength, gaweeks, babysex, smoken) |>
+  drop_na()
+```
+
+The dataset contained `r nrow(birth_df)` births and `r missing_values`
+missing values after recoding. I treated infant sex, parental race, and
+malformation status as categorical variables. All three models used the
+same `r nrow(model_df)` complete observations.
+
+### Proposed model
+
+I selected predictors before comparing model performance. Head circumference
+and length capture infant size at birth, while gestational age captures time
+for fetal growth. I included infant sex and average daily cigarette use
+during pregnancy to allow expected birthweight to vary with these factors.
+I used main effects so each coefficient represents an adjusted difference
+in expected birthweight.
+
+```{r p3-proposed-model}
+proposed_formula <- bwt ~ bhead + blength + gaweeks + babysex + smoken
+
+proposed_fit <- lm(proposed_formula, data = model_df)
+
+model_df |>
+  add_predictions(proposed_fit) |>
+  add_residuals(proposed_fit) |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.2, size = 1, color = "steelblue4") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE,
+              color = "darkorange3", linewidth = 0.8) +
+  labs(
+    title = "Residuals versus fitted birthweight",
+    x = "Fitted birthweight (g)",
+    y = "Residual (g)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+Positive residuals indicate that the model underestimated birthweight.
+The smooth curve shows whether the average prediction error changes across
+the range of fitted birthweights.
+
+### Cross-validated prediction error
+
+I compared the proposed model with two alternatives. The first used birth
+length and gestational age as main effects. The second included head
+circumference, birth length, infant sex, and all two-way and three-way
+interactions among these predictors. I used 100 random splits, with 80% of
+observations used for training and 20% for testing. Within each split, all
+three models were evaluated on the same test observations.
+
+```{r p3-cross-validation}
+set.seed(3721)
+
+cv_splits <- crossv_mc(model_df, n = 100, test = 0.2)
+
+test_rmse <- function(formula, train, test) {
+  fit <- lm(formula, data = as.data.frame(train))
+  modelr::rmse(fit, data = as.data.frame(test))
+}
+
+cv_results <- cv_splits |>
+  mutate(
+    Proposed = map2_dbl(
+      train, test,
+      \(tr, te) test_rmse(proposed_formula, tr, te)
+    ),
+    `Length + gestational age` = map2_dbl(
+      train, test,
+      \(tr, te) test_rmse(bwt ~ blength + gaweeks, tr, te)
+    ),
+    `Head × length × sex` = map2_dbl(
+      train, test,
+      \(tr, te) test_rmse(bwt ~ bhead * blength * babysex, tr, te)
+    )
+  ) |>
+  select(.id, Proposed, `Length + gestational age`, `Head × length × sex`) |>
+  pivot_longer(-.id, names_to = "model", values_to = "rmse")
+
+cv_summary <- cv_results |>
+  group_by(model) |>
+  summarize(
+    mean_rmse = mean(rmse),
+    sd_rmse = sd(rmse),
+    .groups = "drop"
+  ) |>
+  arrange(mean_rmse)
+
+knitr::kable(
+  cv_summary,
+  digits = 1,
+  col.names = c("Model", "Mean test RMSE (g)", "SD across splits (g)")
+)
+```
+
+Across the 100 splits, the **`r cv_summary$model[1]`** model had the lowest
+mean test RMSE (`r round(cv_summary$mean_rmse[1], 1)` g), followed by the
+**`r cv_summary$model[2]`** model (`r round(cv_summary$mean_rmse[2], 1)` g)
+and the **`r cv_summary$model[3]`** model
+(`r round(cv_summary$mean_rmse[3], 1)` g). The difference between the two
+lowest mean RMSEs was `r round(diff(cv_summary$mean_rmse[1:2]), 1)` g.
